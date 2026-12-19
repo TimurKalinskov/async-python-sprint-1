@@ -1,112 +1,70 @@
-# Проектное задание первого спринта
+# Ranking cities by daytime weather
 
-Ваша задача — проанализировать данные по погодным условиям, полученные от API Яндекс Погоды.
+Which city has the warmest days, and how much of that time is dry? This command-line project compares 15 cities using saved Yandex Weather forecasts. It prints the three highest-ranked destinations and writes a CSV with the daily values behind each rank.
 
-## Описание задания
+The project explores how to split one workload between threads and processes. The network stage waits for several downloads at once. The calculation stage runs Python code in four worker processes. A single process then ranks the cities and writes the report.
 
-**1. Получите информацию о погодных условиях для указанного списка городов, используя API Яндекс Погоды.**
+## Try it locally
 
-<details>
-<summary> Описание </summary>
+Use Python 3.10 or later from the repository root. The program uses the standard library. The `X | None` annotations in [tasks.py](tasks.py) require a newer interpreter than the 3.9 minimum checked in [utils.py](utils.py).
 
-Список городов находится в переменной `CITIES` в файле [utils.py](utils.py). Для взаимодействия с API используйте готовый класс `YandexWeatherAPI` в модуле `external/client.py`. Пример работы с классом `YandexWeatherAPI` описан в <a href="#apiusingexample">примере</a>. Пример ответа от API для анализа вы найдёте в [файле](examples/response.json).
-
-</details>
-
-**2. Вычислите среднюю температуру и проанализируйте информацию об осадках за указанный период для всех городов.**
-
-<details>
-<summary> Описание </summary>
-
-Условия и требования:
-- период вычислений в течение дня — с 9 до 19 часов;
-- средняя температура рассчитывается за указанный промежуток времени;
-- сумма времени (часов), когда погода без осадков (без дождя, снега, града или грозы), рассчитывается за указанный промежуток времени;
-- информация о температуре для указанного дня за определённый час находится по следующему пути: `forecasts> [день]> hours> temp`;
-- информация об осадках для указанного дня за определённый час находится по следующему пути: `forecasts> [день]> hours> condition`.
-
-[Пример данных](examples/response-day-info.png) с информацией о температуре и осадках за день.
-
-Список вариантов погодных условий находится [в таблице в блоке `condition`](https://yandex.ru/dev/weather/doc/dg/concepts/forecast-test.html#resp-format__forecasts) или в [файле](examples/conditions.txt).
-
-Для анализа данных используйте подготовленный скрипт в модуле `external/analyzer.py`. Скрипт имеет два параметра запуска:
-- `-i` – путь до файла с данными, как результат ответа от `YandexWeatherAPI` в формате `json`;
-- `-o` – путь до файла для сохранения результата выполнения работы.
-
-Пример запуска скрипта:
-```bash
-python3 external/analyzer.py -i examples/response.json -o output.json
+```sh
+python -X utf8 forecasting.py
 ```
 
-[Пример данных](examples/output.json) с информацией об анализе данных для одного города за период времени, указанный во входном файле.
+The input URLs in [utils.py](utils.py) point to course snapshots on Yandex Object Storage. They need internet access but no API key. Treat the results as a reproducible exercise in data processing. They do not describe today's weather.
 
+The program prints the winning cities in Russian and overwrites `result.csv` in the working directory. A run against the configured snapshots produced the following results.
 
-</details>
+| Rank | City | Mean daytime temperature | Mean dry hours per day |
+| ---: | --- | ---: | ---: |
+| 1 | Абу-Даби (Abu Dhabi) | 34 °C | 9 |
+| 2 | Каир (Cairo) | 33 °C | 11 |
+| 3 | Пекин (Beijing) | 32 °C | 10 |
 
-**3. Объедините полученные данные и сохраните результат в текстовом файле.**
+Abu Dhabi ranks above Cairo despite having fewer dry hours. Temperature is the primary sort key. Dry hours break a temperature tie. If both values match, the stable sort keeps input order and assigns separate ranks. The console shows at most three cities, even when more cities tie.
 
-<details>
-<summary> Описание </summary>
+## Follow one forecast through the pipeline
 
-Формат сохраняемого файла – **json**, **yml**, **csv** или **xls/xlsx**.
+1. [forecasting.py](forecasting.py) passes `CITIES` to `DataAggregationTask` and measures elapsed time. The mapping keys are city codes. `get_url_by_city_name` looks up each URL in the global mapping.
+2. `DataFetchingTask` uses `ThreadPoolExecutor.map` to call [YandexWeatherAPI](external/client.py). The client reads UTF-8 JSON with `urllib.request`. Each result pairs a city code with its response.
+3. `DataCalculationTask` uses `multiprocessing.Pool(processes=4)`. For each day it reads `forecasts[].hours[]` and selects hours **09 through 19 inclusive**, up to eleven observations. It averages `temp` over the available observations and counts the conditions `clear`, `partly-cloudy`, `cloudy` and `overcast` as dry.
+4. Daily temperatures are rounded to whole degrees. The period summary averages those rounded daily values and daily dry-hour counts, then rounds again. Each included day carries the same weight. A day without any in-range observations is skipped.
+5. `DataAggregationTask` replaces city codes with display names. `DataAnalyzingTask` sorts the summaries and writes two rows per city. The first carries temperatures and rank. The second carries dry-hour counts. `Среднее` means average and `Рейтинг` means rank. The file preserves city input order, so sort by the rank column to find the winners.
 
-Возможный формат таблицы для сохранения, где рейтинг — это позиция города относительно других при анализе «благоприятности поездки» (п.4).
+## Reproduce the calculation offline
 
-| Город/день  |                           | 14-06 | ... | 19-06 | Среднее | Рейтинг |
-|-------------|:--------------------------|:-----:|:---:|:-----:|--------:|--------:|
-| Москва      | Температура, среднее      |  24   |     |  27   |    25.6 |       8 |
-|             | Без осадков, часов        |   8   |     |   4   |       6 |         |
-| Абу-Даби    | Температура, среднее      |  34   |     |  37   |    35.5 |       2 |
-|             | Без осадков, часов        |   9   |     |  10   |     9.5 |         |
-| ...         |                           |       |     |       |         |         |
-
-</details>
-
-
-**4. Проанализируйте результат и сделайте вывод, какой из городов наиболее благоприятен для поездки.**
-
-<details>
-<summary> Описание </summary>
-
-Наиболее благоприятным городом считать тот, в котором средняя температура за всё время была самой высокой, а количество времени без осадков — максимальным.
-Если таких городов более одного, то выводить все.
-
-</details>
-
-## Требования к решению
-
-1. Используйте для решения как процессы, так и потоки. Для этого разделите все задачи по их типу – IO-bound или CPU-bound.
-2. Используйте для решения и очередь, и пул задач.
-3. Опишите этапы решения в виде отдельных классов в модуле [tasks.py](tasks.py):
-  - `DataFetchingTask` — получение данных через API;
-  - `DataCalculationTask` — вычисление погодных параметров;
-  - `DataAggregationTask` — объединение вычисленных данных;
-  - `DataAnalyzingTask` — финальный анализ и получение результата.
-4. Используйте концепции ООП.
-5. Предусмотрите обработку исключительных ситуаций.
-6. Логируйте результаты действий.
-7. Используйте аннотацию типов.
-8. Приведите стиль кода в соответствие pep8, flake8, mypy.
-
-
-## Рекомендации к решению
-
-1. Предусмотрите и обработайте ситуации с некорректным обращением к внешнему API: отсутствующая/битая ссылка, неверный ответ, невалидное содержимое или иной формат ответа.  
-2. Покройте написанный код тестами.
-3. Используйте таймауты для ограничения времени выполнения частей программы и принудительного завершения при зависаниях или нештатных ситуациях.
-
-
----
-
-<a name="apiusingexample"></a>
-
-## Пример использования `YandexWeatherAPI` для работы с API
+The bundled [sample response](examples/response.json) is enough to check the arithmetic without downloading the other cities. Run this in a Python shell started from the repository root.
 
 ```python
-from external.client import YandexWeatherAPI
-from utils import get_url_by_city_name
+import json
+from pathlib import Path
+from tasks import DataCalculationTask
 
-city_name = "MOSCOW"
-url_with_data = get_url_by_city_name(city_name)
-resp = YandexWeatherAPI.get_forecasting(data_url)
+sample = json.loads(Path("examples/response.json").read_text(encoding="utf-8"))
+result = DataCalculationTask([]).get_forecast_data(("EXAMPLE", sample))
+print(result["data"])
 ```
+
+Expected values are `(temperature, dry hours)`.
+
+| 18-05 | 19-05 | 20-05 | Среднее |
+| --- | --- | --- | --- |
+| (13, 11) | (11, 5) | (11, 11) | (12, 9) |
+
+For a more precise single-city report, run the separate [reference analyzer](external/analyzer.py).
+
+```sh
+python -X utf8 external/analyzer.py -i examples/response.json -o output.json
+```
+
+It reports 13.091 °C on the first day. The main pipeline stores 13 °C. See the [example output](examples/output.json) and [condition vocabulary](examples/conditions.txt). The multi-city program computes its own values without launching this script.
+
+## Current limits and next checks
+
+- The CSV header takes dates from the city with the most fields. Cities can cover different periods. A blank cell means missing data, and a date unique to a different city may never become a column.
+- [api_test.py](api_test.py) checks interpreter compatibility and fetches Moscow. It is a live connectivity probe. There is no automated regression suite for the ranking.
+- A failed download can stop the run. The client raises a general exception while the fetch task catches `YandexAPIException`. Requests have no explicit timeout or retry policy.
+- Useful next tests would cover partial days, exact ties, failed downloads and disjoint date ranges. Building the header from the union of dates would make missing days easier to spot.
+
+[Original Sprint 1 assignment in Russian](https://github.com/TimurKalinskov/async-python-sprint-1/blob/6984948ac3208b00a11b89d2ef080788417f9ce2/README.md)
